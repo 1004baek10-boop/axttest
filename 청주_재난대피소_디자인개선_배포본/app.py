@@ -1,0 +1,419 @@
+"""청주시 재난대피소 통합 지도앱 (디자인 개선판).
+
+탭 1: 대피소 지도 · 클릭 시 상세 정보 · 꽉 찬 대피소면 가까운 여유 대피소 추천
+탭 2: 지역(구)별 수요·공급 분석 · 수용률 · 취약도 순위 (supply/demand/analysis 모듈 사용)
+"""
+import os
+from urllib.parse import quote
+
+import folium
+import numpy as np
+import pandas as pd
+import streamlit as st
+from streamlit_folium import st_folium
+from streamlit_geolocation import streamlit_geolocation
+
+import analysis
+import demand
+import supply
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# 색상 팔레트 (한 곳에서 관리)
+C_PRIMARY = "#2563EB"   # 파랑: 기준 위치, 강조
+C_OK = "#16A34A"        # 초록: 여유
+C_FULL = "#DC2626"      # 빨강: 꽉참
+C_INK = "#0F172A"       # 본문 진한 색
+C_MUTED = "#64748B"     # 보조 글씨
+C_LINE = "#E2E8F0"      # 테두리
+
+
+def find_file(name):
+    """data/ 폴더 또는 app.py와 같은 폴더에서 파일을 찾는다. 없으면 None."""
+    for folder in (os.path.join(BASE_DIR, "data"), BASE_DIR):
+        path = os.path.join(folder, name)
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+SHELTER_CSV = find_file("shelters.csv")
+POPULATION_CSV = find_file("population_dong.csv")
+
+BBOX = (36.48, 127.28, 36.80, 127.60)  # 청주시 대략적 범위 (위도 min, 경도 min, 위도 max, 경도 max)
+CENTER = (36.64, 127.49)
+WALK_M_PER_MIN = 80  # 보행 속도 약 80m/분 가정
+NO_DONG = "선택 안 함"
+
+
+# ---------- 스타일 ----------
+CSS = f"""
+<style>
+    .block-container {{ padding-top: 1.6rem; padding-bottom: 3rem; max-width: 1280px; }}
+    html, body, [class*="css"] {{ font-family: "Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; }}
+
+    /* 상단 배너 */
+    .hero {{
+        background: linear-gradient(135deg, #1E40AF 0%, #2563EB 55%, #38BDF8 100%);
+        color: #fff; border-radius: 18px; padding: 26px 30px; margin-bottom: 18px;
+        box-shadow: 0 10px 30px rgba(37, 99, 235, .25);
+    }}
+    .hero h1 {{ color: #fff; font-size: 1.9rem; margin: 0 0 6px 0; letter-spacing: -.5px; }}
+    .hero p {{ margin: 0; opacity: .92; font-size: .98rem; }}
+
+    /* 요약 카드 */
+    .stat-grid {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 6px 0 18px 0; }}
+    .stat {{
+        background: #fff; border: 1px solid {C_LINE}; border-radius: 14px; padding: 16px 18px;
+        box-shadow: 0 2px 8px rgba(15, 23, 42, .04);
+    }}
+    .stat .label {{ color: {C_MUTED}; font-size: .82rem; margin-bottom: 4px; }}
+    .stat .value {{ color: {C_INK}; font-size: 1.6rem; font-weight: 700; letter-spacing: -.5px; }}
+    .stat .value small {{ font-size: .9rem; color: {C_MUTED}; font-weight: 500; }}
+    .stat.ok {{ border-left: 5px solid {C_OK}; }}
+    .stat.full {{ border-left: 5px solid {C_FULL}; }}
+    .stat.info {{ border-left: 5px solid {C_PRIMARY}; }}
+
+    /* 상세 카드 */
+    .detail {{
+        background: #fff; border: 1px solid {C_LINE}; border-radius: 16px; padding: 20px 22px;
+        box-shadow: 0 4px 14px rgba(15, 23, 42, .06); margin: 10px 0 14px 0;
+    }}
+    .detail h3 {{ margin: 6px 0 8px 0; color: {C_INK}; font-size: 1.25rem; }}
+    .detail .addr {{ color: {C_MUTED}; font-size: .92rem; margin-bottom: 12px; }}
+    .chips {{ display: flex; flex-wrap: wrap; gap: 8px; }}
+    .chip {{
+        background: #F1F5F9; color: {C_INK}; border-radius: 999px; padding: 5px 12px;
+        font-size: .85rem;
+    }}
+    .chip b {{ color: {C_PRIMARY}; }}
+
+    /* 상태 뱃지 */
+    .badge {{ display: inline-block; border-radius: 999px; padding: 3px 11px; font-size: .8rem; font-weight: 600; }}
+    .badge.ok {{ background: #DCFCE7; color: #166534; }}
+    .badge.full {{ background: #FEE2E2; color: #991B1B; }}
+
+    /* 섹션 제목 */
+    .section-title {{ font-size: 1.05rem; font-weight: 700; color: {C_INK}; margin: 16px 0 8px 0; }}
+
+    /* 안내 박스 */
+    .note {{
+        background: #F8FAFC; border: 1px dashed #CBD5E1; border-radius: 12px;
+        padding: 10px 14px; color: {C_MUTED}; font-size: .85rem; margin-top: 8px;
+    }}
+
+    /* 패널 */
+    div[data-testid="stVerticalBlockBorderWrapper"] {{ border-radius: 16px; }}
+
+    /* 탭 */
+    button[data-baseweb="tab"] {{ font-size: 1rem; font-weight: 600; }}
+
+    /* 링크 버튼 */
+    a[data-testid="stLinkButton"], a[data-testid="stBaseLinkButton-secondary"] {{
+        border-radius: 12px !important; font-weight: 600 !important; justify-content: center;
+    }}
+
+    @media (max-width: 768px) {{
+        .stat-grid {{ grid-template-columns: repeat(2, 1fr); }}
+        .hero h1 {{ font-size: 1.4rem; }}
+    }}
+</style>
+"""
+
+
+def badge(status):
+    cls = "ok" if status == "여유" else "full"
+    return f'<span class="badge {cls}">{status}</span>'
+
+
+# ---------- 데이터 ----------
+@st.cache_data
+def load_shelters():
+    df = pd.read_csv(SHELTER_CSV, encoding="utf-8-sig")
+    df["상태"] = np.where(df["여유인원"] > 0, "여유", "꽉참")
+    return df
+
+
+@st.cache_data
+def load_dongs():
+    return pd.read_csv(POPULATION_CSV, encoding="utf-8-sig")
+
+
+@st.cache_data
+def run_analysis():
+    """공급 → 수요 → 병합 → 수용률 → 취약도 → 순위 (main.py 파이프라인과 같은 순서)."""
+    shelters, _ = supply.clean_shelters(supply.load_shelters(SHELTER_CSV))
+    supply_df = supply.summarize_supply(shelters)
+    demand_df = demand.summarize_demand(demand.load_population(POPULATION_CSV))
+    merged = analysis.merge_data(supply_df, demand_df)
+    merged = analysis.calc_ratio(merged)
+    merged = analysis.calc_vulnerability(merged)
+    return analysis.rank_regions(merged)
+
+
+# ---------- 거리 · 추천 ----------
+def in_cheongju(lat, lon):
+    return BBOX[0] <= lat <= BBOX[2] and BBOX[1] <= lon <= BBOX[3]
+
+
+def add_distance(df, lat, lon):
+    """기준 좌표에서 각 대피소까지 직선거리(m)와 도보 시간(분)을 계산한다."""
+    lat1, lon1 = np.radians(lat), np.radians(lon)
+    lat2 = np.radians(df["위도"].values)
+    lon2 = np.radians(df["경도"].values)
+    a = np.sin((lat2 - lat1) / 2) ** 2 + np.cos(lat1) * np.cos(lat2) * np.sin((lon2 - lon1) / 2) ** 2
+    d = 2 * 6371000 * np.arcsin(np.sqrt(a))
+    out = df.copy()
+    out["거리(m)"] = d.round(0).astype(int)
+    out["도보(분)"] = (d / WALK_M_PER_MIN).round(0).astype(int)
+    return out
+
+
+def recommend(df, lat, lon, k=5, only_available=False):
+    """기준 위치에서 가까운 대피소 k개. only_available=True면 여유 인원이 있는 곳만."""
+    out = add_distance(df, lat, lon)
+    if only_available:
+        out = out[out["여유인원"] > 0]
+    return out.sort_values("거리(m)").head(k)
+
+
+# ---------- 탭 1: 지도 ----------
+def render_map(shelters, dongs):
+    dong_labels = [NO_DONG] + (dongs["구"] + " " + dongs["동"]).tolist()
+
+    left, right = st.columns([1, 3], gap="medium")
+    with left:
+        with st.container(border=True):
+            st.markdown('<div class="section-title">⚙️ 기준 위치 설정</div>', unsafe_allow_html=True)
+            pick = st.selectbox("기준 동 선택", dong_labels)
+            st.caption("동을 고르면 그 동 중심이 기준입니다. '선택 안 함'이면 GPS나 지도 클릭 지점이 기준입니다.")
+            st.markdown("**📍 내 위치로 찾기**")
+            loc = streamlit_geolocation()
+            st.caption("버튼을 누른 뒤 브라우저의 위치 권한을 허용하세요.")
+
+    origin, origin_label = CENTER, "청주시 중심"
+    if pick != NO_DONG:
+        r = dongs.iloc[dong_labels.index(pick) - 1]
+        origin, origin_label = (r["위도"], r["경도"]), pick
+
+    # GPS 위치 (동 미선택 시). 청주 범위 밖이면 안내만 하고 기준은 바꾸지 않는다.
+    gps_lat, gps_lon = (loc or {}).get("latitude"), (loc or {}).get("longitude")
+    if pick == NO_DONG and gps_lat is not None and gps_lon is not None:
+        if in_cheongju(gps_lat, gps_lon):
+            origin, origin_label = (gps_lat, gps_lon), "내 위치 (GPS)"
+        else:
+            st.warning("현재 위치가 청주시 범위 밖입니다. 동을 선택하거나 지도를 클릭해 주세요.")
+
+    m = folium.Map(location=CENTER, zoom_start=11, tiles="CartoDB positron")
+    m.fit_bounds([[BBOX[0], BBOX[1]], [BBOX[2], BBOX[3]]])
+    for _, row in shelters.iterrows():
+        color_txt = C_OK if row["상태"] == "여유" else C_FULL
+        popup = folium.Popup(
+            f"<div style='font-family:sans-serif;min-width:200px'>"
+            f"<b style='font-size:14px'>{row['시설명']}</b><br>"
+            f"<span style='color:#64748B;font-size:12px'>{row['주소']}</span><br>"
+            f"<span style='color:{color_txt};font-weight:bold'>{row['상태']}</span> "
+            f"· 수용 {row['수용인원']:,}명 / 여유 {row['여유인원']:,}명</div>",
+            max_width=320,
+        )
+        folium.Marker(
+            [row["위도"], row["경도"]],
+            tooltip=row["시설명"],
+            popup=popup,
+            icon=folium.Icon(color="green" if row["상태"] == "여유" else "red", icon="home", prefix="glyphicon"),
+        ).add_to(m)
+    folium.Marker(
+        origin,
+        tooltip=f"기준: {origin_label}",
+        icon=folium.Icon(color="blue", icon="user", prefix="glyphicon"),
+    ).add_to(m)
+
+    with right:
+        with st.container(border=True):
+            out = st_folium(m, height=540, use_container_width=True, key="shelter_map")
+            st.markdown(
+                f"<div class='note'>🟢 여유 대피소 &nbsp;·&nbsp; 🔴 꽉 찬 대피소 &nbsp;·&nbsp; "
+                f"🔵 기준 위치 &nbsp;|&nbsp; 현재 기준: <b>{origin_label}</b></div>",
+                unsafe_allow_html=True,
+            )
+
+    # 지도 클릭으로 기준 위치 지정 (동 미선택 시, 청주 범위 안만)
+    click = out.get("last_clicked")
+    if pick == NO_DONG and click:
+        if in_cheongju(click["lat"], click["lng"]):
+            origin, origin_label = (click["lat"], click["lng"]), "지도 클릭 위치"
+        else:
+            st.warning("청주시 범위 밖입니다. 청주시 안을 클릭해 주세요.")
+
+    # 마커 클릭으로 대피소 선택
+    sel = None
+    obj = out.get("last_object_clicked")
+    if obj:
+        dist = (shelters["위도"] - obj["lat"]).abs() + (shelters["경도"] - obj["lng"]).abs()
+        i = dist.idxmin()
+        if dist[i] < 1e-6:
+            sel = shelters.loc[i]
+
+    # 요약 카드
+    total = len(shelters)
+    n_ok = int((shelters["상태"] == "여유").sum())
+    n_full = total - n_ok
+    st.markdown(
+        f"""
+        <div class="stat-grid">
+          <div class="stat info"><div class="label">전체 대피소</div>
+            <div class="value">{total:,} <small>곳</small></div></div>
+          <div class="stat ok"><div class="label">여유 대피소</div>
+            <div class="value">{n_ok:,} <small>곳</small></div></div>
+          <div class="stat full"><div class="label">꽉 찬 대피소</div>
+            <div class="value">{n_full:,} <small>곳</small></div></div>
+          <div class="stat info"><div class="label">기준 위치</div>
+            <div class="value" style="font-size:1.1rem">{origin_label}</div></div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    if sel is not None:
+        st.markdown(
+            f"""
+            <div class="detail">
+              {badge(sel['상태'])}
+              <h3>{sel['시설명']}</h3>
+              <div class="addr">📍 {sel['주소']}</div>
+              <div class="chips">
+                <span class="chip">지상/지하 <b>{sel['지상지하']}</b></span>
+                <span class="chip">대형시설 <b>{'예' if sel['대형시설'] else '아니오'}</b></span>
+                <span class="chip">수용 <b>{sel['수용인원']:,}명</b></span>
+                <span class="chip">배정 <b>{sel['클래식_배정']:,}명</b></span>
+                <span class="chip">여유 <b>{sel['여유인원']:,}명</b></span>
+              </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        if sel["상태"] == "꽉참":
+            st.error("이 대피소는 꽉 찼습니다. 아래 가까운 여유 대피소를 이용해 주세요.")
+            alt = recommend(
+                shelters[shelters["시설명"] != sel["시설명"]], origin[0], origin[1], k=3, only_available=True
+            )
+            st.markdown('<div class="section-title">✅ 추천 대피소 (가까운 여유 대피소)</div>', unsafe_allow_html=True)
+            st.dataframe(
+                alt[["시설명", "주소", "여유인원", "거리(m)", "도보(분)"]],
+                hide_index=True,
+                column_config={
+                    "여유인원": st.column_config.NumberColumn("여유 인원", format="%d명"),
+                    "거리(m)": st.column_config.NumberColumn("거리", format="%d m"),
+                    "도보(분)": st.column_config.NumberColumn("도보", format="%d분"),
+                },
+            )
+        else:
+            st.success("여유가 있는 대피소입니다.")
+
+        st.markdown('<div class="section-title">🚶 외부 지도 앱으로 길찾기</div>', unsafe_allow_html=True)
+        d_lat, d_lon, d_name = sel["위도"], sel["경도"], sel["시설명"]
+        g_url = (
+            "https://www.google.com/maps/dir/?api=1"
+            f"&origin={origin[0]},{origin[1]}&destination={d_lat},{d_lon}&travelmode=walking"
+        )
+        k_url = f"https://map.kakao.com/link/to/{quote(d_name)},{d_lat},{d_lon}"
+        c1, c2 = st.columns(2)
+        with c1:
+            st.link_button("🗺 Google 지도 도보 길찾기", g_url)
+        with c2:
+            st.link_button("🟡 카카오맵 길찾기", k_url)
+        st.caption(
+            f"Google 지도는 출발지를 현재 기준 위치({origin_label})로 설정합니다. "
+            "카카오맵은 출발지를 카카오맵 안에서 현재 위치로 잡으므로 다를 수 있습니다."
+        )
+
+    st.markdown('<div class="section-title">📋 가까운 대피소 목록 (기준 위치에서 10곳)</div>', unsafe_allow_html=True)
+    near = recommend(shelters, origin[0], origin[1], k=10)
+    st.dataframe(
+        near[["시설명", "주소", "수용인원", "여유인원", "상태", "거리(m)", "도보(분)"]],
+        hide_index=True,
+        column_config={
+            "수용인원": st.column_config.NumberColumn("수용", format="%d명"),
+            "여유인원": st.column_config.NumberColumn("여유", format="%d명"),
+            "거리(m)": st.column_config.NumberColumn("거리", format="%d m"),
+            "도보(분)": st.column_config.NumberColumn("도보", format="%d분"),
+        },
+    )
+
+
+# ---------- 탭 2: 지역 분석 ----------
+def render_stats():
+    ranked = run_analysis()
+    top = ranked.iloc[0]
+
+    st.markdown(
+        f"""
+        <div class="stat-grid">
+          <div class="stat info"><div class="label">분석 지역</div>
+            <div class="value">{len(ranked)} <small>개 구</small></div></div>
+          <div class="stat full"><div class="label">가장 취약한 지역</div>
+            <div class="value" style="font-size:1.3rem">{top['구']}</div></div>
+          <div class="stat info"><div class="label">최고 취약도 점수</div>
+            <div class="value">{top['취약도 점수']:.1f} <small>/ 100</small></div></div>
+          <div class="stat ok"><div class="label">최저 수용률</div>
+            <div class="value">{ranked['수용률(%)'].min():.1f} <small>%</small></div></div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    with st.container(border=True):
+        st.markdown('<div class="section-title">🏆 취약지역 순위</div>', unsafe_allow_html=True)
+        st.dataframe(ranked, hide_index=True)
+
+    c1, c2 = st.columns(2, gap="medium")
+    with c1:
+        with st.container(border=True):
+            st.markdown('<div class="section-title">지역별 수용률 (%)</div>', unsafe_allow_html=True)
+            st.bar_chart(ranked.set_index("구")["수용률(%)"], color=C_PRIMARY)
+    with c2:
+        with st.container(border=True):
+            st.markdown('<div class="section-title">지역별 취약도 점수 (높을수록 취약)</div>', unsafe_allow_html=True)
+            st.bar_chart(ranked.set_index("구")["취약도 점수"], color=C_FULL)
+
+    st.markdown(
+        "<div class='note'>수용률 = 총수용인원 ÷ 총인구 × 100. "
+        "취약도 = 고령비율 ÷ 수용률을 0~100으로 정규화한 <b>임시 산식</b>입니다.</div>",
+        unsafe_allow_html=True,
+    )
+
+
+# ---------- 메인 ----------
+def main():
+    st.set_page_config(page_title="청주 재난대피소 통합 지도", page_icon="🛟", layout="wide")
+    st.markdown(CSS, unsafe_allow_html=True)
+
+    st.markdown(
+        """
+        <div class="hero">
+          <h1>🛟 청주시 재난대피소 통합 지도</h1>
+          <p>가까운 대피소를 찾고, 꽉 찼다면 여유 있는 곳을 바로 추천받으세요.</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # 데이터 파일이 없으면 화면에 바로 알려준다 (Streamlit Cloud 로그의 마스킹 방지)
+    missing = [n for n, p in [("shelters.csv", SHELTER_CSV), ("population_dong.csv", POPULATION_CSV)] if p is None]
+    if missing:
+        st.error("다음 파일을 찾지 못했습니다: " + ", ".join(missing))
+        st.info("저장소에 data/ 폴더를 만들고 그 안에 CSV 두 개를 올리거나, app.py와 같은 위치에 올려 주세요.")
+        st.stop()
+
+    shelters = load_shelters()
+    dongs = load_dongs()
+
+    tab_map, tab_stat = st.tabs(["🗺  대피소 지도·추천", "📊  지역 수요·공급 분석"])
+    with tab_map:
+        render_map(shelters, dongs)
+    with tab_stat:
+        render_stats()
+
+
+if __name__ == "__main__":
+    main()
