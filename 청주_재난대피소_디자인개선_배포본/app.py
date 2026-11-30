@@ -178,7 +178,6 @@ def recommend(df, lat, lon, k=5, only_available=False):
 
 
 # ---------- 지도 캐시 ----------
-@st.cache_resource(max_entries=64, show_spinner=False)
 def build_map(lat, lon, label, _shelters):
     """기준 위치별로 지도를 한 번만 만들고 재사용한다 (rerun마다 마커 239개를 다시 만들지 않음)."""
     m = folium.Map(location=CENTER, zoom_start=11, tiles="OpenStreetMap")
