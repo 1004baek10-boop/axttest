@@ -204,7 +204,8 @@ def render_map(shelters, dongs):
         else:
             st.warning("현재 위치가 청주시 범위 밖입니다. 동을 선택하거나 지도를 클릭해 주세요.")
 
-    m = folium.Map(location=CENTER, zoom_start=11, tiles="CartoDB positron")
+    # CartoDB 타일은 API 키가 필요해져서 워터마크가 뜨므로 OpenStreetMap을 쓴다
+    m = folium.Map(location=CENTER, zoom_start=11, tiles="OpenStreetMap")
     m.fit_bounds([[BBOX[0], BBOX[1]], [BBOX[2], BBOX[3]]])
     for _, row in shelters.iterrows():
         color_txt = C_OK if row["상태"] == "여유" else C_FULL
