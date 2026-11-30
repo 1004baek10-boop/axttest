@@ -230,7 +230,8 @@ def render_map(shelters, dongs):
 
     with right:
         with st.container(border=True):
-            out = st_folium(m, height=540, use_container_width=True, key="shelter_map")
+            # 지도 폭을 명시한다 (use_container_width는 최신 streamlit-folium에서 폭을 잡지 못해 지도가 사라졌음)
+            out = st_folium(m, width=860, height=540, returned_objects=["last_clicked", "last_object_clicked"], key="shelter_map")
             st.markdown(
                 f"<div class='note'>🟢 여유 대피소 &nbsp;·&nbsp; 🔴 꽉 찬 대피소 &nbsp;·&nbsp; "
                 f"🔵 기준 위치 &nbsp;|&nbsp; 현재 기준: <b>{origin_label}</b></div>",
