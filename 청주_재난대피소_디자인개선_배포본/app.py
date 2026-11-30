@@ -177,6 +177,36 @@ def recommend(df, lat, lon, k=5, only_available=False):
     return out.sort_values("거리(m)").head(k)
 
 
+# ---------- 지도 캐시 ----------
+@st.cache_resource(max_entries=64, show_spinner=False)
+def build_map(lat, lon, label, _shelters):
+    """기준 위치별로 지도를 한 번만 만들고 재사용한다 (rerun마다 마커 239개를 다시 만들지 않음)."""
+    m = folium.Map(location=CENTER, zoom_start=11, tiles="OpenStreetMap")
+    m.fit_bounds([[BBOX[0], BBOX[1]], [BBOX[2], BBOX[3]]])
+    for _, row in _shelters.iterrows():
+        color_txt = C_OK if row["상태"] == "여유" else C_FULL
+        popup = folium.Popup(
+            f"<div style='font-family:sans-serif;min-width:200px'>"
+            f"<b style='font-size:14px'>{row['시설명']}</b><br>"
+            f"<span style='color:#64748B;font-size:12px'>{row['주소']}</span><br>"
+            f"<span style='color:{color_txt};font-weight:bold'>{row['상태']}</span> "
+            f"· 수용 {row['수용인원']:,}명 / 여유 {row['여유인원']:,}명</div>",
+            max_width=320,
+        )
+        folium.Marker(
+            [row["위도"], row["경도"]],
+            tooltip=row["시설명"],
+            popup=popup,
+            icon=folium.Icon(color="green" if row["상태"] == "여유" else "red", icon="home", prefix="glyphicon"),
+        ).add_to(m)
+    folium.Marker(
+        (lat, lon),
+        tooltip=f"기준: {label}",
+        icon=folium.Icon(color="blue", icon="user", prefix="glyphicon"),
+    ).add_to(m)
+    return m
+
+
 # ---------- 탭 1: 지도 ----------
 def render_map(shelters, dongs):
     dong_labels = [NO_DONG] + (dongs["구"] + " " + dongs["동"]).tolist()
@@ -205,29 +235,7 @@ def render_map(shelters, dongs):
             st.warning("현재 위치가 청주시 범위 밖입니다. 동을 선택하거나 지도를 클릭해 주세요.")
 
     # CartoDB 타일은 API 키가 필요해져서 워터마크가 뜨므로 OpenStreetMap을 쓴다
-    m = folium.Map(location=CENTER, zoom_start=11, tiles="OpenStreetMap")
-    m.fit_bounds([[BBOX[0], BBOX[1]], [BBOX[2], BBOX[3]]])
-    for _, row in shelters.iterrows():
-        color_txt = C_OK if row["상태"] == "여유" else C_FULL
-        popup = folium.Popup(
-            f"<div style='font-family:sans-serif;min-width:200px'>"
-            f"<b style='font-size:14px'>{row['시설명']}</b><br>"
-            f"<span style='color:#64748B;font-size:12px'>{row['주소']}</span><br>"
-            f"<span style='color:{color_txt};font-weight:bold'>{row['상태']}</span> "
-            f"· 수용 {row['수용인원']:,}명 / 여유 {row['여유인원']:,}명</div>",
-            max_width=320,
-        )
-        folium.Marker(
-            [row["위도"], row["경도"]],
-            tooltip=row["시설명"],
-            popup=popup,
-            icon=folium.Icon(color="green" if row["상태"] == "여유" else "red", icon="home", prefix="glyphicon"),
-        ).add_to(m)
-    folium.Marker(
-        origin,
-        tooltip=f"기준: {origin_label}",
-        icon=folium.Icon(color="blue", icon="user", prefix="glyphicon"),
-    ).add_to(m)
+    m = build_map(round(origin[0], 4), round(origin[1], 4), origin_label, shelters)
 
     with right:
         with st.container(border=True):
