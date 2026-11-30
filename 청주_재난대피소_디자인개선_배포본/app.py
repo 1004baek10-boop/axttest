@@ -329,8 +329,15 @@ def render_map(shelters, dongs):
             "카카오맵은 출발지를 카카오맵 안에서 현재 위치로 잡으므로 다를 수 있습니다."
         )
 
-    st.markdown('<div class="section-title">📋 가까운 대피소 목록 (기준 위치에서 10곳)</div>', unsafe_allow_html=True)
-    near = recommend(shelters, origin[0], origin[1], k=10)
+    st.markdown('<div class="section-title">📋 가까운 대피소 목록</div>', unsafe_allow_html=True)
+    f1, f2 = st.columns([1, 1])
+    with f1:
+        only_free = st.toggle("여유 있는 곳만 보기", value=False)
+    with f2:
+        n_show = st.selectbox("표시 개수", [10, 20, 30], index=0)
+    near = recommend(shelters, origin[0], origin[1], k=n_show, only_available=only_free)
+    if near.empty:
+        st.info("기준 위치 근처에 여유 있는 대피소가 없습니다. 표시 개수를 늘리거나 기준 위치를 바꿔 보세요.")
     st.dataframe(
         near[["시설명", "주소", "수용인원", "여유인원", "상태", "거리(m)", "도보(분)"]],
         hide_index=True,
