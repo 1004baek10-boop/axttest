@@ -182,7 +182,6 @@ def recommend(df, lat, lon, k=5, only_available=False):
 def build_map(lat, lon, label, _shelters):
     """기준 위치별로 지도를 한 번만 만들고 재사용한다 (rerun마다 마커 239개를 다시 만들지 않음)."""
     m = folium.Map(location=CENTER, zoom_start=11, tiles="OpenStreetMap")
-    m.fit_bounds([[BBOX[0], BBOX[1]], [BBOX[2], BBOX[3]]])
     for _, row in _shelters.iterrows():
         color_txt = C_OK if row["상태"] == "여유" else C_FULL
         popup = folium.Popup(
@@ -240,7 +239,22 @@ def render_map(shelters, dongs):
     with right:
         with st.container(border=True):
             # 지도 폭을 명시한다 (use_container_width는 최신 streamlit-folium에서 폭을 잡지 못해 지도가 사라졌음)
-            out = st_folium(m, width=860, height=540, returned_objects=["last_clicked", "last_object_clicked"], key="shelter_map")
+            # 현재 보고 있는 시점(중심·확대수준)을 기억해서 기준 위치가 바뀌어도 지도가 초기화되지 않게 한다
+            view = st.session_state.get("map_view", {"center": CENTER, "zoom": 11})
+            out = st_folium(
+                m,
+                width=860,
+                height=540,
+                center=view["center"],
+                zoom=view["zoom"],
+                returned_objects=["last_clicked", "last_object_clicked", "center", "zoom"],
+                key="shelter_map",
+            )
+            if out.get("center") and out.get("zoom"):
+                st.session_state["map_view"] = {
+                    "center": (out["center"]["lat"], out["center"]["lng"]),
+                    "zoom": out["zoom"],
+                }
             st.markdown(
                 f"<div class='note'>🟢 여유 대피소 &nbsp;·&nbsp; 🔴 꽉 찬 대피소 &nbsp;·&nbsp; "
                 f"🔵 기준 위치 &nbsp;|&nbsp; 현재 기준: <b>{origin_label}</b></div>",
